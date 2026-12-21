@@ -29,6 +29,7 @@ struct udevice;
  *	CONFIG_VIDEO_COPY is disabled, this is not used.
  * @copy_size: Size of copy framebuffer, used if @size is 0
  * @hide_logo: Hide the logo (used for testing)
+ * @boot_only: Driver stops scanout before handing over to the operating system
  */
 struct video_uc_plat {
 	uint align;
@@ -37,6 +38,7 @@ struct video_uc_plat {
 	ulong copy_base;
 	ulong copy_size;
 	bool hide_logo;
+	bool boot_only;
 };
 
 enum video_polarity {

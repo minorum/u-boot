@@ -83,6 +83,12 @@ static int mt6628_stp_rx(struct mt6628_stp *stp, u8 byte)
 	if (stp->used < 4)
 		return 0;
 	if (stp->used == 4) {
+		/* Preserve the WMT header if a stale sync byte precedes it. */
+		if (stp->full && (stp->data[1] & 0xc0) == 0x80 &&
+		    (stp->data[2] & 0xf0) == 0x40) {
+			memmove(stp->data, stp->data + 1, --stp->used);
+			return 0;
+		}
 		stp->length = (stp->data[1] & 0xf) << 8 | stp->data[2];
 		if (stp->length > MT6628_STP_MAX)
 			return -EMSGSIZE;
@@ -90,8 +96,14 @@ static int mt6628_stp_rx(struct mt6628_stp *stp, u8 byte)
 		    (!stp->full || stp->data[1] || (stp->data[0] & 0x38)))
 			return -EPROTO;
 		if (stp->data[3] != (stp->full ?
-		    (u8)(stp->data[0] + stp->data[1] + stp->data[2]) : 0))
+		    (u8)(stp->data[0] + stp->data[1] + stp->data[2]) : 0)) {
+			/* Discard a malformed ACK without acknowledging data. */
+			if (!stp->length) {
+				stp->used = 0;
+				return 0;
+			}
 			return -EBADMSG;
+		}
 	}
 	size = stp->length ? stp->length + 6 : 4;
 	if (stp->used < size)

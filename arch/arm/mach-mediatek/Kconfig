@@ -17,10 +17,9 @@ config TARGET_MT8377
 	select CLK_AUTO_ID
 	select REGMAP
 	help
-	  RAM-only MODECOM FreeTAB 8001 support.
-	  Requires a preceding download agent to initialize DRAM and USB.
-	  Uses a bounded 64 MiB DRAM window for console qualification.
-	  Does not support starting directly from reset.
+	  MODECOM FreeTAB 8001 3G+ with DRAM initialized by the preloader.
+	  Use the LK memory tags for normal startup. Download agent entry
+	  without tags is limited to the known 64 MiB staging window.
 
 config TARGET_MT7622
 	bool "MediaTek MT7622 SoC"

@@ -9,9 +9,11 @@
 #include <regmap.h>
 #include <syscon.h>
 #include <video.h>
+#include <asm/arch/mt8377.h>
 #include <asm/cache.h>
 #include <asm/io.h>
 #include <linux/clk-provider.h>
+#include <linux/iopoll.h>
 
 #define DPI_EN			0x00
 #define DPI_CNTL		0x04
@@ -29,6 +31,10 @@
 #define DPI_CURSOR_CNTL		0x80
 #define DPI_GMC_CNTL		0x90
 #define DPI_TMODE		0x94
+#define DPI_STATUS		0xa0
+#define DPI_STATUS_BUSY		(BIT(5) | GENMASK(3, 0))
+#define DPI_MON_0		0xa8
+#define DPI_FIFO_SIZE		0xb4
 
 struct mt8377_dpi {
 	void __iomem *regs;
@@ -39,6 +45,22 @@ struct mt8377_dpi {
 	unsigned int gates;
 	bool pll_enabled;
 };
+
+int mt8377_dpi_disable(void __iomem *regs)
+{
+	u32 status;
+
+	writel(0, regs + DPI_INT_ENABLE);
+	writel(0, regs + DPI_EN);
+	if (readl(regs + DPI_EN))
+		return -EIO;
+
+	/* Wait for the final GMC responses, cursor and scanout FIFO. */
+	return readl_poll_timeout(regs + DPI_STATUS, status,
+				  !(status & DPI_STATUS_BUSY) &&
+				  (readl(regs + DPI_MON_0) & BIT(30)) &&
+				  !readl(regs + DPI_FIFO_SIZE), 50000);
+}
 
 static void mt8377_dpi_configure(struct mt8377_dpi *dpi,
 				 const struct display_timing *t,
@@ -84,9 +106,9 @@ static int mt8377_dpi_stop(struct mt8377_dpi *dpi)
 	int ret;
 
 	if (dpi->gates == ARRAY_SIZE(dpi->clocks)) {
-		writel(0, dpi->regs + DPI_INT_ENABLE);
-		writel(0, dpi->regs + DPI_EN);
-		readl(dpi->regs + DPI_EN);
+		ret = mt8377_dpi_disable(dpi->regs);
+		if (ret)
+			return ret;
 		ret = clk_get_by_id(dpi->clocks[2].id, &engine);
 		if (ret || engine->enable_count != 1 ||
 		    (engine->flags & CLK_IS_CRITICAL))
@@ -252,6 +274,7 @@ static int mt8377_dpi_bind(struct udevice *dev)
 	struct video_uc_plat *plat = dev_get_uclass_plat(dev);
 
 	plat->size = 1024 * 768 * 2;
+	plat->boot_only = true;
 	return 0;
 }
 

@@ -7,6 +7,7 @@
 
 #define MODECOM_RAM_BANKS 4
 #define MODECOM_MIN_BOOT_BANK 0x04000000U
+#define LK_FB_BASE 0x3f300000U
 
 extern u32 modecom_boot_atags;
 
@@ -14,6 +15,8 @@ struct modecom_ram {
 	u32 start[MODECOM_RAM_BANKS];
 	u32 size[MODECOM_RAM_BANKS];
 	u32 count;
+	u32 fb_start;
+	u32 fb_size;
 };
 
 static inline int modecom_ram_contains(const struct modecom_ram *ram, u32 start, u32 size)
@@ -49,8 +52,20 @@ static inline int modecom_parse_atags(const u32 *tags, u32 words,
 				    fb_start <= start || fb_start >= start + size ||
 				    fb_size > start + size - fb_start)
 					return -EINVAL;
+				/* Keep the LK surfaces out until their users have stopped. */
+				ram->fb_start = fb_start;
+				ram->fb_size = fb_size;
 				ram->size[index] = fb_start - start;
 			}
+			/*
+			 * A zero or short video tag cannot prove that LK's
+			 * display has stopped. Preserve the reported values
+			 * for the exact layout check before any reclamation.
+			 */
+			if (start >= LK_FB_BASE)
+				return -EINVAL;
+			if (start + ram->size[index] > LK_FB_BASE)
+				ram->size[index] = LK_FB_BASE - start;
 			if (ram->size[index] < MODECOM_MIN_BOOT_BANK)
 				return -EINVAL;
 			return 0;
@@ -81,5 +96,16 @@ static inline int modecom_parse_atags(const u32 *tags, u32 words,
 	}
 	return -EINVAL;
 }
+
+static inline int modecom_lk_video_reserved(const struct modecom_ram *ram)
+{
+	unsigned int last = ram->count - 1;
+
+	return ram->fb_size || ram->start[last] + ram->size[last] == LK_FB_BASE;
+}
+
+void modecom_reclaim_ram(struct modecom_ram *ram);
+int modecom_check_ram(const struct modecom_ram *ram);
+int modecom_fixup_reservations(void *blob, const struct modecom_ram *ram);
 
 #endif

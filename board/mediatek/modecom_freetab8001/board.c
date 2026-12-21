@@ -49,7 +49,7 @@ int dram_init(void)
 			return ret;
 	} else {
 		ram = (struct modecom_ram){
-			.start = {CFG_SYS_SDRAM_BASE},
+			.start = {0x10000000},
 			.size = {SZ_64M},
 			.count = 1,
 		};
@@ -59,6 +59,9 @@ int dram_init(void)
 	    !modecom_ram_contains(&ram, CONFIG_CUSTOM_SYS_INIT_SP_ADDR - initial_size,
 				 initial_size))
 		return -EINVAL;
+	/* Only expand the map after validating the loader in the original window. */
+	if (modecom_boot_atags)
+		modecom_reclaim_ram(&ram);
 	gd->ram_size = 0;
 	for (i = 0; i < ram.count; i++)
 		gd->ram_size += ram.size[i];
@@ -89,6 +92,9 @@ void board_quiesce_devices(void)
 	struct udevice *udc;
 	int file, ret;
 
+	if (modecom_check_ram(&ram))
+		panic("Modem isolation lost");
+
 	if (acm) {
 		for (file = 0; file < MAX_FILES; file++) {
 			if (stdio_devices[file] == acm && console_assign(file, "nulldev"))
@@ -111,7 +117,22 @@ int board_fix_fdt(void *blob)
 {
 	static const u32 rates[] = {197000001, 197000000, 192000000};
 	u32 source;
-	int node;
+	int node, ret;
+
+	/*
+	 * Keep the boot display driver off an unverified inherited DMA path.
+	 * The control tree has no spare space for a status property.
+	 */
+	if (blob == gd->fdt_blob && modecom_lk_video_reserved(&ram)) {
+		node = fdt_path_offset(blob, "/dpi@c208c000");
+		if (node < 0 && node != -FDT_ERR_NOTFOUND)
+			return node;
+		if (node >= 0) {
+			ret = fdt_nop_node(blob, node);
+			if (ret)
+				return ret;
+		}
+	}
 
 	node = fdt_path_offset(blob, "/clock-msdc");
 	if (node == -FDT_ERR_NOTFOUND)
@@ -136,7 +157,10 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 	if (node < 0)
 		return node;
 	snprintf(name, sizeof(name), "memory@%llx", (unsigned long long)gd->ram_base);
-	return fdt_set_name(blob, node, name);
+	ret = fdt_set_name(blob, node, name);
+	if (ret)
+		return ret;
+	return modecom_fixup_reservations(blob, &ram);
 }
 
 static void __efi_runtime modecom_reset(void __iomem *wdt, void __iomem *gpt)

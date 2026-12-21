@@ -426,6 +426,9 @@ static efi_status_t efi_check_allocated(u64 addr, bool must_be_allocated)
 	return EFI_NOT_FOUND;
 }
 
+/* EFI records these LMB allocations in its memory map itself. */
+#define EFI_ALLOC_PAGE_FLAGS	(LMB_NOOVERWRITE | LMB_NONOTIFY)
+
 /**
  * efi_allocate_pages - allocate memory pages
  *
@@ -440,8 +443,9 @@ efi_status_t efi_allocate_pages(enum efi_allocate_type type,
 				efi_uintn_t pages, uint64_t *memory)
 {
 	int err;
-	u64 efi_addr, len;
-	uint flags;
+	u64 efi_addr;
+	phys_size_t len;
+	uint flags = EFI_ALLOC_PAGE_FLAGS;
 	efi_status_t ret;
 	phys_addr_t addr;
 
@@ -452,12 +456,10 @@ efi_status_t efi_allocate_pages(enum efi_allocate_type type,
 	if (!memory)
 		return EFI_INVALID_PARAMETER;
 	len = (u64)pages << EFI_PAGE_SHIFT;
-	/* Catch possible overflow on 64bit systems */
-	if (sizeof(efi_uintn_t) == sizeof(u64) &&
-	    (len >> EFI_PAGE_SHIFT) != (u64)pages)
+	/* LMB must be able to represent the entire allocation. */
+	if ((len >> EFI_PAGE_SHIFT) != pages)
 		return EFI_OUT_OF_RESOURCES;
 
-	flags = LMB_NOOVERWRITE | LMB_NONOTIFY;
 	switch (type) {
 	case EFI_ALLOCATE_ANY_PAGES:
 		/* Any page */
@@ -493,7 +495,7 @@ efi_status_t efi_allocate_pages(enum efi_allocate_type type,
 	ret = efi_update_memory_map(efi_addr, pages, memory_type, true, false);
 	if (ret != EFI_SUCCESS) {
 		/* Map would overlap, bail out */
-		lmb_free(addr, (u64)pages << EFI_PAGE_SHIFT, flags);
+		lmb_free(addr, len, flags);
 		unmap_sysmem((void *)(uintptr_t)efi_addr);
 		if (type == EFI_ALLOCATE_ADDRESS)
 			return EFI_NOT_FOUND;
@@ -514,7 +516,8 @@ efi_status_t efi_allocate_pages(enum efi_allocate_type type,
  */
 efi_status_t efi_free_pages(uint64_t memory, efi_uintn_t pages)
 {
-	u64 len;
+	phys_addr_t addr;
+	phys_size_t len;
 	long status;
 	efi_status_t ret;
 
@@ -522,21 +525,27 @@ efi_status_t efi_free_pages(uint64_t memory, efi_uintn_t pages)
 	if (ret != EFI_SUCCESS)
 		return ret;
 
-	/* Sanity check */
-	if (!memory || (memory & EFI_PAGE_MASK) || !pages) {
+	/* AllocateAddress can allocate physical page zero. */
+	len = (u64)pages << EFI_PAGE_SHIFT;
+	if ((memory & EFI_PAGE_MASK) || !pages ||
+	    (len >> EFI_PAGE_SHIFT) != pages) {
 		printf("%s: illegal free 0x%llx, 0x%zx\n", __func__,
 		       memory, pages);
 		return EFI_INVALID_PARAMETER;
 	}
 
-	len = (u64)pages << EFI_PAGE_SHIFT;
 	/*
 	 * The 'memory' variable for sandbox holds a pointer which has already
 	 * been mapped with map_sysmem() from efi_allocate_pages(). Convert
 	 * it back to an address LMB understands
 	 */
-	status = lmb_free(map_to_sysmem((void *)(uintptr_t)memory), len,
-			  LMB_NOOVERWRITE);
+	addr = map_to_sysmem((void *)(uintptr_t)memory);
+	/* Firmware reservations can also appear as non-conventional memory. */
+	if (addr + len - 1 < addr ||
+	    !lmb_is_reserved_flags(addr, EFI_ALLOC_PAGE_FLAGS))
+		return EFI_NOT_FOUND;
+
+	status = lmb_free(addr, len, LMB_NOOVERWRITE);
 	if (status)
 		return EFI_NOT_FOUND;
 

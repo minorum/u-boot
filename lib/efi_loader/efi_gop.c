@@ -24,7 +24,7 @@ static const efi_guid_t efi_gop_guid = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
  * @info:	graphical output mode information
  * @mode:	graphical output mode
  * @vdev:	backing video device
- * @bpix:	bits per pixel
+ * @bpp:	pixel depth for Blt, independent of the public pixel format
  * @fb:		frame buffer
  */
 struct efi_gop_obj {
@@ -34,7 +34,7 @@ struct efi_gop_obj {
 	struct efi_gop_mode mode;
 	struct udevice *vdev;
 	/* Fields we only have access to during init */
-	u32 bpix;
+	u32 bpp;
 	void *fb;
 };
 
@@ -251,26 +251,6 @@ static __always_inline efi_status_t gop_blt_int(struct efi_gop *this,
 	return EFI_SUCCESS;
 }
 
-static efi_uintn_t gop_get_bpp(struct efi_gop *this)
-{
-	struct efi_gop_obj *gopobj = container_of(this, struct efi_gop_obj, ops);
-	efi_uintn_t vid_bpp = 0;
-
-	switch (gopobj->bpix) {
-	case VIDEO_BPP32:
-		if (gopobj->info.pixel_format == EFI_GOT_BGRA8)
-			vid_bpp = 32;
-		else
-			vid_bpp = 30;
-		break;
-	case VIDEO_BPP16:
-		vid_bpp = 16;
-		break;
-	}
-
-	return vid_bpp;
-}
-
 /*
  * GCC can't optimize our BLT function well, but we need to make sure that
  * our 2-dimensional loop gets executed very quickly, otherwise the system
@@ -365,7 +345,6 @@ static efi_status_t EFIAPI gop_set_mode(struct efi_gop *this, u32 mode_number)
 {
 	struct efi_gop_obj *gopobj;
 	struct efi_gop_pixel buffer = {0, 0, 0, 0};
-	efi_uintn_t vid_bpp;
 	efi_status_t ret = EFI_SUCCESS;
 
 	EFI_ENTRY("%p, %x", this, mode_number);
@@ -379,10 +358,9 @@ static efi_status_t EFIAPI gop_set_mode(struct efi_gop *this, u32 mode_number)
 		goto out;
 	}
 	gopobj = container_of(this, struct efi_gop_obj, ops);
-	vid_bpp = gop_get_bpp(this);
 	ret = gop_blt_video_fill(this, &buffer, EFI_BLT_VIDEO_FILL, 0, 0, 0, 0,
 				 gopobj->info.width, gopobj->info.height, 0,
-				 vid_bpp);
+				 gopobj->bpp);
 out:
 	return EFI_EXIT(ret);
 }
@@ -412,13 +390,12 @@ static efi_status_t EFIAPI gop_blt(struct efi_gop *this,
 				   efi_uintn_t dy, efi_uintn_t width,
 				   efi_uintn_t height, efi_uintn_t delta)
 {
+	struct efi_gop_obj *gopobj = container_of(this, struct efi_gop_obj, ops);
 	efi_status_t ret = EFI_INVALID_PARAMETER;
-	efi_uintn_t vid_bpp;
+	efi_uintn_t vid_bpp = gopobj->bpp;
 
 	EFI_ENTRY("%p, %p, %u, %zu, %zu, %zu, %zu, %zu, %zu, %zu", this,
 		  buffer, operation, sx, sy, dx, dy, width, height, delta);
-
-	vid_bpp = gop_get_bpp(this);
 
 	/* Allow for compiler optimization */
 	switch (operation) {
@@ -470,8 +447,7 @@ static efi_status_t EFIAPI gop_blt(struct efi_gop *this,
 efi_status_t efi_gop_register(void)
 {
 	struct efi_gop_obj *gopobj;
-	u32 bpix, format, col, row;
-	u64 fb_size;
+	u32 bpp, col, row;
 	efi_status_t ret;
 	struct udevice *vdev;
 	struct video_priv *priv;
@@ -484,17 +460,17 @@ efi_status_t efi_gop_register(void)
 	}
 
 	priv = dev_get_uclass_priv(vdev);
-	bpix = priv->bpix;
-	format = priv->format;
 	col = video_get_xsize(vdev);
 	row = video_get_ysize(vdev);
 
 	plat = dev_get_uclass_plat(vdev);
-	fb_size = plat->size;
 
-	switch (bpix) {
+	switch (priv->bpix) {
 	case VIDEO_BPP16:
+		bpp = 16;
+		break;
 	case VIDEO_BPP32:
+		bpp = priv->format == VIDEO_X2R10G10B10 ? 30 : 32;
 		break;
 	default:
 		/* So far, we only work in 16 or 32 bit mode */
@@ -527,31 +503,32 @@ efi_status_t efi_gop_register(void)
 	gopobj->mode.info = &gopobj->info;
 	gopobj->mode.info_size = sizeof(gopobj->info);
 
-	gopobj->mode.fb_base = (uintptr_t)priv->fb;
-	gopobj->mode.fb_size = fb_size;
-
 	gopobj->info.version = 0;
 	gopobj->info.width = col;
 	gopobj->info.height = row;
-	if (bpix == VIDEO_BPP32)
-	{
-		if (format == VIDEO_X2R10G10B10) {
-			gopobj->info.pixel_format = EFI_GOT_BITMASK;
-			gopobj->info.pixel_bitmask[0] = 0x3ff00000; /* red */
-			gopobj->info.pixel_bitmask[1] = 0x000ffc00; /* green */
-			gopobj->info.pixel_bitmask[2] = 0x000003ff; /* blue */
-			gopobj->info.pixel_bitmask[3] = 0xc0000000; /* reserved */
-		} else {
-			gopobj->info.pixel_format = EFI_GOT_BGRA8;
-		}
+	if (plat->boot_only) {
+		/* The framebuffer is unavailable after ExitBootServices(). */
+		gopobj->info.pixel_format = EFI_GOT_BLT_ONLY;
+	} else if (bpp == 32) {
+		gopobj->info.pixel_format = EFI_GOT_BGRA8;
+	} else if (bpp == 30) {
+		gopobj->info.pixel_format = EFI_GOT_BITMASK;
+		gopobj->info.pixel_bitmask[0] = 0x3ff00000; /* red */
+		gopobj->info.pixel_bitmask[1] = 0x000ffc00; /* green */
+		gopobj->info.pixel_bitmask[2] = 0x000003ff; /* blue */
+		gopobj->info.pixel_bitmask[3] = 0xc0000000; /* reserved */
 	} else {
 		gopobj->info.pixel_format = EFI_GOT_BITMASK;
 		gopobj->info.pixel_bitmask[0] = 0xf800; /* red */
 		gopobj->info.pixel_bitmask[1] = 0x07e0; /* green */
 		gopobj->info.pixel_bitmask[2] = 0x001f; /* blue */
 	}
+	if (!plat->boot_only) {
+		gopobj->mode.fb_base = (uintptr_t)priv->fb;
+		gopobj->mode.fb_size = plat->size;
+	}
 	gopobj->info.pixels_per_scanline = col;
-	gopobj->bpix = bpix;
+	gopobj->bpp = bpp;
 	gopobj->fb = priv->fb;
 	gopobj->vdev = vdev;
 

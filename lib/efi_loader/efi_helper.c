@@ -10,6 +10,7 @@
 #include <efi_device_path.h>
 #include <env.h>
 #include <image.h>
+#include <limits.h>
 #include <log.h>
 #include <malloc.h>
 #include <mapmem.h>
@@ -442,70 +443,66 @@ efi_status_t efi_env_set_load_options(efi_handle_t handle,
 	return ret;
 }
 
+struct efi_fdt_copy {
+	u64 addr;
+	efi_uintn_t pages;
+};
+
 /**
- * copy_fdt() - Copy the device tree to a new location available to EFI
+ * copy_fdt() - prepare an EFI-owned device tree, including board fixups
  *
- * The FDT is copied to a suitable location within the EFI memory map.
- * Additional 12 KiB are added to the space in case the device tree needs to be
- * expanded later with fdt_open_into().
- *
- * @fdtp:	On entry a pointer to the flattened device tree.
- *		On exit a pointer to the copy of the flattened device tree.
- *		FDT start
+ * @fdt:	source device tree
+ * @copy:	allocation owned by the caller, including on error if pages != 0
  * Return:	status code
  */
-static efi_status_t copy_fdt(void **fdtp)
+static efi_status_t copy_fdt(const void *fdt, struct efi_fdt_copy *copy)
 {
-	efi_status_t ret = 0;
-	void *fdt, *new_fdt;
-	static u64 new_fdt_addr;
-	static efi_uintn_t fdt_pages;
-	ulong fdt_size;
+	struct bootm_headers img = { 0 };
+	efi_uintn_t pages, used;
+	efi_status_t ret;
+	void *new_fdt;
 
-	/*
-	 * Remove the configuration table that might already be
-	 * installed, ignoring EFI_NOT_FOUND if no device-tree
-	 * is installed
-	 */
-	efi_install_configuration_table(&efi_guid_fdt, NULL);
-
-	if (new_fdt_addr) {
-		log_debug("%s: Found allocated memory at %#llx, with %#zx pages\n",
-			  __func__, new_fdt_addr, fdt_pages);
-
-		ret = efi_free_pages(new_fdt_addr, fdt_pages);
-		if (ret != EFI_SUCCESS)
-			log_err("Unable to free up existing FDT memory region\n");
-
-		new_fdt_addr = 0;
-		fdt_pages = 0;
-	}
-
-	/*
-	 * Give us at least 12 KiB of breathing room in case the device tree
-	 * needs to be expanded later.
-	 */
-	fdt = *fdtp;
-	fdt_pages = efi_size_in_pages(fdt_totalsize(fdt) + CONFIG_SYS_FDT_PAD);
-	fdt_size = fdt_pages << EFI_PAGE_SHIFT;
+	pages = efi_size_in_pages((u64)fdt_totalsize(fdt) + CONFIG_SYS_FDT_PAD);
+	if (pages > INT_MAX >> EFI_PAGE_SHIFT)
+		return EFI_BAD_BUFFER_SIZE;
 
 	ret = efi_allocate_pages(EFI_ALLOCATE_ANY_PAGES,
-				 EFI_ACPI_RECLAIM_MEMORY, fdt_pages,
-				 &new_fdt_addr);
+				 EFI_ACPI_RECLAIM_MEMORY, pages, &copy->addr);
 	if (ret != EFI_SUCCESS) {
 		log_err("Failed to reserve space for FDT\n");
 		return ret;
 	}
-	log_debug("%s: Allocated memory at %#llx, with %#zx pages\n",
-		  __func__, new_fdt_addr, fdt_pages);
+	copy->pages = pages;
+	/* A NULL configuration table pointer requests removal. */
+	if (!copy->addr)
+		return EFI_OUT_OF_RESOURCES;
 
-	new_fdt = (void *)(uintptr_t)new_fdt_addr;
+	new_fdt = (void *)(uintptr_t)copy->addr;
 	memcpy(new_fdt, fdt, fdt_totalsize(fdt));
-	fdt_set_totalsize(new_fdt, fdt_size);
+	fdt_set_totalsize(new_fdt, pages << EFI_PAGE_SHIFT);
 
-	*fdtp = new_fdt;
+	if (image_setup_libfdt(&img, new_fdt, false) || !fdt_totalsize(new_fdt) ||
+	    fdt_totalsize(new_fdt) > pages << EFI_PAGE_SHIFT ||
+	    fdt_check_header(new_fdt)) {
+		log_err("Failed to process device tree\n");
+		return EFI_LOAD_ERROR;
+	}
 
-	return EFI_SUCCESS;
+	/*
+	 * image_setup_libfdt() shrinks the tree but leaves our allocation
+	 * intact. Keep all bytes declared by the final header, including
+	 * space for reservations. Return only complete trailing pages.
+	 */
+	used = efi_size_in_pages(fdt_totalsize(new_fdt));
+	if (used < pages) {
+		/* LMB may release the tail before notification fails. */
+		copy->pages = used;
+		ret = efi_free_pages(copy->addr + used * EFI_PAGE_SIZE,
+				     pages - used);
+		if (ret != EFI_SUCCESS)
+			log_err("Failed to release unused FDT pages\n");
+	}
+	return ret;
 }
 
 /**
@@ -544,7 +541,8 @@ void *efi_get_configuration_table(const efi_guid_t *guid)
  */
 efi_status_t efi_install_fdt(void *fdt)
 {
-	struct bootm_headers img = { 0 };
+	static struct efi_fdt_copy installed;
+	struct efi_fdt_copy copy = { 0 };
 	efi_status_t ret;
 
 	/*
@@ -588,17 +586,23 @@ efi_status_t efi_install_fdt(void *fdt)
 		return EFI_SUCCESS;
 	}
 
-	/* Prepare device tree for payload */
-	ret = copy_fdt(&fdt);
-	if (ret) {
-		log_err("out of memory\n");
-		return EFI_OUT_OF_RESOURCES;
-	}
+	/* The input may itself be the currently installed copy. */
+	ret = copy_fdt(fdt, &copy);
+	if (ret != EFI_SUCCESS)
+		goto err;
 
-	if (image_setup_libfdt(&img, fdt, false)) {
-		log_err("failed to process device tree\n");
-		return EFI_LOAD_ERROR;
+	ret = efi_install_configuration_table(&efi_guid_fdt, NULL);
+	if (ret != EFI_SUCCESS && ret != EFI_NOT_FOUND)
+		goto err;
+	if (installed.pages) {
+		ret = efi_free_pages(installed.addr, installed.pages);
+		installed.pages = 0;
+		if (ret != EFI_SUCCESS) {
+			log_err("Failed to release previous FDT\n");
+			goto err;
+		}
 	}
+	fdt = (void *)(uintptr_t)copy.addr;
 
 	/* Create memory reservations as indicated by the device tree */
 	efi_carve_out_dt_rsv(fdt);
@@ -609,7 +613,7 @@ efi_status_t efi_install_fdt(void *fdt)
 		ret = efi_tcg2_measure_dtb(fdt);
 		if (ret == EFI_SECURITY_VIOLATION) {
 			log_err("failed to measure DTB\n");
-			return ret;
+			goto err;
 		}
 	}
 
@@ -617,10 +621,16 @@ efi_status_t efi_install_fdt(void *fdt)
 	ret = efi_install_configuration_table(&efi_guid_fdt, fdt);
 	if (ret != EFI_SUCCESS) {
 		log_err("failed to install device tree\n");
-		return ret;
+		goto err;
 	}
+	installed = copy;
 
 	return EFI_SUCCESS;
+
+err:
+	if (copy.pages && efi_free_pages(copy.addr, copy.pages) != EFI_SUCCESS)
+		log_err("Failed to release unpublished FDT\n");
+	return ret;
 }
 
 /**

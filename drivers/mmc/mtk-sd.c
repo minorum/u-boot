@@ -900,7 +900,7 @@ static void msdc_dma_stop(struct msdc_host *host)
 			   !(reg & MSDC_DMA_CFG_STS), 1000000);
 }
 
-static int mt8377_dma_stop(struct msdc_host *host)
+static void mt8377_dma_stop(struct msdc_host *host)
 {
 	struct clk *clock;
 	u32 reg;
@@ -910,16 +910,17 @@ static int mt8377_dma_stop(struct msdc_host *host)
 	ret = readl_poll_timeout(&host->base->dma_cfg, reg,
 				 !(reg & MSDC_DMA_CFG_STS), 20000);
 	if (!ret)
-		return 0;
+		return;
 
-	host->dma_error = ret;
-	if (clk_get_by_id(host->src_clk.id, &clock) ||
-	    clock->enable_count != 1 || (clock->flags & CLK_IS_CRITICAL) ||
-	    clk_disable(&host->src_clk))
-		hang();
-	host->clocks_enabled &= ~BIT(0);
-	host->quiesced = true;
-	return ret;
+	/*
+	 * Gate an exclusive clock for containment. A later probe or OS can
+	 * re-enable it, so the DMA buffer must never return to the allocator
+	 * or be handed to the OS after a failed STOP.
+	 */
+	if (!clk_get_by_id(host->src_clk.id, &clock) &&
+	    clock->enable_count == 1 && !(clock->flags & CLK_IS_CRITICAL))
+		clk_disable(&host->src_clk);
+	hang();
 }
 
 static int msdc_dma_done(struct msdc_host *host, int events)
@@ -985,9 +986,7 @@ static int msdc_dma_transfer(struct msdc_host *host, struct mmc_data *data)
 		status = MSDC_INT_DATTMO;
 
 	if (host->dev_comp->mt8377) {
-		ret = mt8377_dma_stop(host);
-		if (ret)
-			return ret;
+		mt8377_dma_stop(host);
 		setbits_le32(&host->base->msdc_cfg, MSDC_CFG_PIO);
 	} else {
 		msdc_dma_stop(host);
