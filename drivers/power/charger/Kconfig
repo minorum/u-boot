@@ -7,6 +7,16 @@ config DM_CHARGER
 	  Battery measurements and protections remain with the chip driver.
 	  This interface does not infer battery limits or available USB current.
 
+config CHARGER_MT6329_BC11
+	bool "MediaTek MT6329 USB charger detection"
+	depends on DM_CHARGER && DM_PMIC && DM_REGULATOR && PHY_MT8377_USB
+	default y
+	help
+	  Identify USB charging ports with the MT6329 BC1.1 detector and the
+	  data lines of the MT8377 USB PHY. The result and the current granted
+	  by USB enumeration are reported through the charger interface.
+	  Charging from a wall adapter depends on this detector.
+
 config CHARGER_NCP1851
 	bool "ON Semiconductor NCP1851 charger"
 	depends on DM_CHARGER && DM_I2C && ADC && DM_THERMAL

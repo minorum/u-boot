@@ -485,6 +485,25 @@
 		#phy-cells = <2>;
 	};
 
+	mt8377-usb-phy@2000000 {
+		compatible = "mediatek,mt8377-usb-phy";
+		reg = <0x2000000 0x800>;
+		clocks = <&clk_sandbox 2>, <&clk_sandbox 4>;
+		clock-names = "upll", "bus";
+		vusb33-supply = <&mt6329_vusb>;
+		mediatek,bc11;
+		#phy-cells = <0>;
+	};
+
+	mt8377-usb-phy@2001000 {
+		compatible = "mediatek,mt8377-usb-phy";
+		reg = <0x2001000 0x800>;
+		clocks = <&clk_sandbox 2>, <&clk_sandbox 4>;
+		clock-names = "upll", "bus";
+		vusb33-supply = <&mt6329_vusb>;
+		#phy-cells = <0>;
+	};
+
 	gen_phy_user: gen_phy_user {
 		compatible = "simple-bus";
 		phys = <&phy_provider0 0>, <&phy_provider0 1>, <&phy_provider1>;
@@ -1030,11 +1049,28 @@
 			emul_pmbus: emul-pmbus {
 				compatible = "sandbox,i2c-pmbus";
 			};
+			emul_mt6329: emul-mt6329 {
+				compatible = "sandbox,mt6329";
+			};
 		};
 
 		sandbox_pmic: sandbox_pmic@40 {
 			reg = <0x40>;
 			sandbox,emul = <&emul_pmic0>;
+		};
+
+		mt6329@60 {
+			compatible = "mediatek,mt6329";
+			reg = <0x60>;
+			sandbox,emul = <&emul_mt6329>;
+
+			regulators {
+				mt6329_vusb: vusb {
+					regulator-name = "mt6329-vusb";
+					regulator-min-microvolt = <3300000>;
+					regulator-max-microvolt = <3300000>;
+				};
+			};
 		};
 
 		mc34708: pmic@41 {
