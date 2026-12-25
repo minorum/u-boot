@@ -430,6 +430,7 @@ F:	drivers/usb/mtu3/
 F:	drivers/usb/musb-new/mt8377.c
 F:	include/dt-bindings/pinctrl/mt8377-pinfunc.h
 F:	include/power/mt*.h
+F:	test/dm/mt8377_usb.c
 N:	mediatek
 N:	mtk
 
