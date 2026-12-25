@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* USB charger detection with the MT6329 comparator and the SoC USB PHY */
 #include <dm.h>
-#include <dm/device-internal.h>
 #include <linux/bitops.h>
 #include <linux/delay.h>
 #include <power/charger.h>
@@ -18,26 +17,21 @@ struct mt6329_bc11 {
 	int grant_ua;
 	int (*event_poll)(void *data);
 	void *event_data;
-	bool failed, powered, detecting, detected, data_seen, source_busy;
+	bool failed, powered, detected, data_seen, source_busy;
 	bool wait_detach;
 };
 
 static int mt6329_bc11_update(struct mt6329_bc11 *bc11, unsigned int reg,
 			      unsigned int mask, unsigned int value)
 {
-	int old = pmic_reg_read(bc11->pmic, reg);
-	int ret;
+	int ret = pmic_clrsetbits(bc11->pmic, reg, mask, value);
 
-	if (old < 0)
-		return old;
-	value = (old & ~mask) | (value & mask);
-	ret = pmic_reg_write(bc11->pmic, reg, value);
 	if (ret)
 		return ret;
 	ret = pmic_reg_read(bc11->pmic, reg);
 	if (ret < 0)
 		return ret;
-	return (ret & mask) == (value & mask) ? 0 : -EIO;
+	return (ret & mask) == value ? 0 : -EIO;
 }
 
 static int mt6329_bc11_cleanup(struct mt6329_bc11 *bc11)
@@ -67,7 +61,6 @@ static int mt6329_bc11_detect(struct mt6329_bc11 *bc11)
 	unsigned int generation = bc11->generation;
 	int ret, cleanup;
 
-	bc11->detecting = true;
 	ret = bc11->phy->route(bc11->dev->parent, true);
 	if (ret)
 		goto done;
@@ -130,15 +123,12 @@ done:
 	}
 	if (!ret && bc11->event_poll)
 		ret = bc11->event_poll(bc11->event_data);
-	if (!ret && (generation != bc11->generation || !bc11->powered))
+	if (!ret && generation != bc11->generation)
 		ret = -EAGAIN;
 	if (!ret) {
 		bc11->usb_type = type;
 		bc11->detected = true;
-	} else {
-		bc11->detected = false;
 	}
-	bc11->detecting = false;
 	return ret;
 }
 
@@ -151,8 +141,6 @@ static int mt6329_bc11_refresh(struct mt6329_bc11 *bc11,
 		return -EIO;
 	if (!bc11->powered)
 		return -ENODATA;
-	if (bc11->detecting)
-		return -EBUSY;
 	ret = pmic_reg_read(bc11->pmic, 0x21);
 	if (ret < 0) {
 		bc11->detected = false;

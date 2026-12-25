@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <clk.h>
 #include <dm.h>
-#include <dm/device-internal.h>
 #include <dm/lists.h>
 #include <dm/read.h>
 #include <generic-phy.h>
@@ -130,14 +129,10 @@ static bool mt8377_usb_has_detector(struct udevice *dev)
 static int mt8377_usb_get_detector(struct udevice *dev)
 {
 	struct mt8377_usb_phy *usb = dev_get_priv(dev);
-	int ret;
 
 	if (!mt8377_usb_has_detector(dev))
 		return 0;
-	ret = device_find_first_child(dev, &usb->detector);
-	if (ret)
-		return ret;
-	return usb->detector ? device_probe(usb->detector) : -ENODEV;
+	return device_first_child_err(dev, &usb->detector);
 }
 
 static int mt8377_usb_stop_detector(struct mt8377_usb_phy *usb)
@@ -190,15 +185,15 @@ static int mt8377_usb_power_on(struct phy *phy)
 	mt8377_usb_update(usb, 0x6a, 0xbe, 0);
 	udelay(800);
 	ret = mt8377_usb_calibrate(usb);
-	usb->powered = !ret;
 	if (IS_ENABLED(CONFIG_CHARGER_MT6329_BC11) && usb->detector) {
 		mt6329_bc11_start(usb->detector, &mt8377_usb_bc11_ops);
 		if (!ret)
 			ret = charger_get_usb_source(usb->detector, &source);
 	}
-	if (!ret)
+	if (!ret) {
+		usb->powered = true;
 		return 0;
-	usb->powered = false;
+	}
 	cleanup = mt8377_usb_stop_detector(usb);
 	if (cleanup) {
 		usb->failed = true;
